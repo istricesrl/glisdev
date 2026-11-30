@@ -109,6 +109,20 @@ else
                 ;;
         esac
 
+        # composer si cerca QUI, prima del backup e del `rm -rf ./_*`
+        #
+        # lanciato da cron il PATH e' spesso solo /usr/bin:/bin, e dove composer sta in
+        # /usr/local/bin ( CloudPanel, installazione dal sito di composer ) non lo si trovava:
+        # l'aggiornamento proseguiva col vendor vecchio, che non va bene col composer.json nuovo.
+        # Senza composer non si aggiorna niente, come per il repository sbagliato.
+        # Osservato il 27/11/2026 aggiornando un deploy CloudPanel alla 2.0.2.
+        COMPOSER=$( PATH="$PATH:/usr/local/bin:/usr/bin:/bin" command -v composer )
+        if [ -z "$COMPOSER" ]; then
+            echo "ERRORE: composer non trovato ( PATH, /usr/local/bin, /usr/bin, /bin ), il framework NON viene toccato"
+            exit 1
+        fi
+        echo "uso composer: $COMPOSER"
+
         cartellaDisallineamenti="../$DISALLINEAMENTI_SUBDIR/$( date '+%Y%m%d%H%M%S' )/"
 
         echo "inizio il backup"
@@ -267,7 +281,7 @@ else
         # aggiorno composer (Composer 2); se fallisce mantengo il vendor precedente
         # gia' ripristinato sopra, cosi' il sito non resta mai senza dipendenze
         export COMPOSER_ALLOW_SUPERUSER=1
-        if composer update -n; then
+        if "$COMPOSER" update -n; then
             echo "composer update ok"
         else
             echo "ATTENZIONE: composer update fallito, mantengo il vendor precedente"
@@ -291,7 +305,14 @@ else
         # qualcuno non applica la patch
         #
         # va PRIMA dei permessi, perche' quello che scrive ( log, dump ) nasca gia' coi permessi giusti
-        if [ -x ./_src/_sh/_mysql.upgrade.sh ]; then
+        #
+        # NODB al posto del profilo aggiorna solo codice e vendor: niente gradino e niente patch, per un
+        # database che non si deve toccare ( p.es. sotto il canone, in attesa di una decisione; 27/11/2026 )
+        if [ "$STATO" = "NODB" ]; then
+
+            echo "NODB: database non toccato, niente gradino e niente patch"
+
+        elif [ -x ./_src/_sh/_mysql.upgrade.sh ]; then
 
             # un database rimasto alla linea di release precedente passa prima dal suo ultimo rilascio:
             # se il gradino non riesce, _mysql.upgrade.sh qui sotto lo rifiuta e lo dice
