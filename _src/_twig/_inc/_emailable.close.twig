@@ -1,0 +1,229 @@
+{# FILE PER LA GESTIONE DEL CONTROLLO DELLE E-MAIL CON EMAILABLE #}
+
+<script>
+async function verificaEmailCampo(idCampo) {
+
+    const campo = document.getElementById(idCampo);
+
+    if (!campo) {
+        throw new Error('Campo non trovato: ' + idCampo);
+    }
+
+    const email = campo.value.trim();
+
+    if (!email) {
+        return {
+            valida: false,
+            messaggio: 'Email vuota',
+            dati: null
+        };
+    }
+
+    // la verifica passa dal server ( _src/_api/_emailable.verifica.php ), che risponde dalla
+    // cache dei verdetti se l'indirizzo e' gia' stato verificato e altrimenti interroga
+    // Emailable: il verdetto che finisce in cache lo ottiene il server, e la chiave non sta
+    // nella pagina
+    try {
+        const response = await fetch('/api/emailable.verifica', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: email })
+        });
+        const data = await response.json();
+
+        if (!response.ok || data.status !== 'OK') {
+            // errori di servizio (quota/limite di frequenza/5xx/etc.): non bloccare il flusso
+            return {
+                valida: false,
+                errore: true,
+                messaggio: data.errore || 'Errore durante la verifica',
+                status: response.status,
+                dati: data
+            };
+        }
+
+        // fail-open: blocchiamo SOLO la mail esplicitamente non recapitabile.
+        // 'risky'/'unknown' (es. Yahoo/Outlook, che i server classificano spesso
+        // come risky pur essendo caselle valide) passano: preferiamo non bloccare
+        // l'utente piuttosto che rifiutare un indirizzo buono.
+        const valida = data.state !== 'undeliverable';
+
+        return {
+            valida: valida,
+            stato: data.state,
+            score: data.score,
+            acceptAll: data.accept_all,
+            motivo: data.reason,
+            suggerimento: data.did_you_mean,
+            messaggio: valida ? 'Email valida' : 'Email non valida o non sicura',
+            dati: data
+        };
+
+    } catch (error) {
+        return {
+            valida: false,
+            messaggio: 'Errore di rete durante la verifica',
+            errore: error.message,
+            dati: null
+        };
+    }
+}
+
+function setupEmailableValidation(campoId, formId) {
+    const campo = document.getElementById(campoId);
+    const form  = document.getElementById(formId);
+    if (!campo || !form) return;
+    if (campo.dataset.emailableInit) return;
+    campo.dataset.emailableInit = '1';
+
+    let emailValida = null;
+
+    // scritta sotto il campo: senza, il campo rosso non dice niente e chi compila pensa che il form sia rotto
+    let messaggio = null;
+
+    function setStato(stato, ris) {
+        switch (stato) {
+            case 'errore':
+                campo.style.backgroundColor = '#f8d7da';
+                campo.style.borderColor     = '#dc3545';
+                if (!messaggio) {
+                    messaggio = document.createElement('div');
+                    messaggio.className = 'emailable-messaggio small text-danger mt-1';
+                    messaggio.setAttribute('role', 'alert');
+                    campo.insertAdjacentElement('afterend', messaggio);
+                }
+                // senza ris ( submit bloccato ) resta il testo dell'ultima verifica
+                if (ris) {
+                    messaggio.textContent = 'Questo indirizzo e-mail risulta errato: controlla di averlo scritto correttamente.'
+                        + ( ris.suggerimento ? ' Forse intendevi ' + ris.suggerimento + '?' : '' );
+                }
+                messaggio.style.display = '';
+                break;
+            case 'ok':
+            default:
+                campo.style.backgroundColor = '';
+                campo.style.borderColor     = '';
+                if (messaggio) { messaggio.style.display = 'none'; }
+        }
+    }
+
+    // la verifica partita col blur: chi invia il form la aspetta ( attendiVerifica() ), perche' un
+    // invio partito prima della risposta faceva passare qualunque indirizzo ( @gnail.com, 30/11/2026 )
+    let verificaInCorso = null;
+
+    async function runValidazione() {
+        const val = campo.value.trim();
+        if (!val) { emailValida = null; setStato(null); return; }
+
+        const ris = await verificaEmailCampo(campoId);
+
+        // il campo e' cambiato mentre si aspettava: il verdetto non e' di questo indirizzo
+        if (campo.value.trim() !== val) { return; }
+
+        // 400 = indirizzo che il server non accetta nemmeno di verificare: non e' un guasto del
+        // servizio, quindi non vale come via libera ( resta null: non blocca e non approva )
+        if (ris.errore && ris.status === 400) {
+            emailValida = null;
+            setStato(null);
+            return;
+        }
+
+        if (ris.riprovare || ris.errore) {
+            // fail-open: guasto del servizio ( quota, 429, 5xx, rete ), l'utente non si blocca
+            emailValida = true;
+            setStato(null);
+            return;
+        }
+
+        if (ris.valida) {
+            emailValida = true;
+            setStato('ok');
+        } else {
+            emailValida = false;
+            setStato('errore', ris);
+            logEmailableScartata(campo.value.trim(), formId, ris);
+        }
+    }
+
+    function avviaValidazione() {
+        const p = runValidazione().catch(function () {});
+        verificaInCorso = p;
+        p.then(function () { if (verificaInCorso === p) { verificaInCorso = null; } });
+        return p;
+    }
+
+    // aspetta la verifica in corso, al massimo 5 secondi: oltre e' un guasto, e vale il fail-open
+    function attendiVerifica() {
+        if (!verificaInCorso) { return Promise.resolve(); }
+        return Promise.race([
+            verificaInCorso,
+            new Promise(function (r) { setTimeout(r, 5000); })
+        ]);
+    }
+
+    campo.addEventListener('blur', avviaValidazione);
+
+    const nativeSubmit = HTMLFormElement.prototype.submit.bind(form);
+
+    // deroga alla regola "solo su blur", decisa da Fabio il 30/11/2026: all'invio non parte una
+    // verifica nuova, si aspetta soltanto quella gia' partita col blur
+    let attesaFatta = false;
+    form.addEventListener('submit', function (e) {
+        if (verificaInCorso && !attesaFatta && !e.defaultPrevented) {
+            e.preventDefault();
+            const submitter = e.submitter || null;
+            attendiVerifica().then(function () {
+                if (emailValida === false) { setStato('errore'); campo.focus(); return; }
+                attesaFatta = true;
+                if (typeof form.requestSubmit === 'function') { form.requestSubmit(submitter); } else { nativeSubmit(); }
+                attesaFatta = false;
+            });
+            return;
+        }
+        if (emailValida === false) {
+            e.preventDefault();
+            setStato('errore');
+            campo.focus();
+        }
+    });
+
+    form.submit = function () {
+        attendiVerifica().then(function () {
+            if (emailValida === false) {
+                setStato('errore');
+                campo.focus();
+                return;
+            }
+            nativeSubmit();
+        });
+    };
+}
+
+function logEmailableScartata(email, formId, ris) {
+    try {
+        fetch('/api/emailable.scarti', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                email:        email,
+                stato:        ris.stato || null,
+                motivo:       ris.motivo || null,
+                score:        (typeof ris.score !== 'undefined') ? ris.score : null,
+                suggerimento: ris.suggerimento || null,
+                form:         formId || null,
+                pagina:       window.location.href
+            }),
+            keepalive: true
+        }).catch(function () { /* fail-open: il log non deve mai bloccare il flusso */ });
+    } catch (e) { /* no-op */ }
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    document.querySelectorAll('input[type="email"]').forEach(function(emailField) {
+        if (!emailField.id) return;
+        var form = emailField.closest('form');
+        if (!form || !form.id) return;
+        setupEmailableValidation(emailField.id, form.id);
+    });
+});
+</script>
