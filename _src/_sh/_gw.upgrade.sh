@@ -343,12 +343,10 @@ else
 
             rm -rf ./var/cache/*
             controlloKO=""
+            # la cache delle pagine e' vuota e la prima richiesta la ricostruisce: gw-controllo-sito aspetta fino a
+            # 600 secondi e riprova un 503 o un 000 ( vedi _src/_sh/_lib/_functions.sh )
             for URL in $( grep -v '^\s*#' ../update.check.conf ); do
-                CODE=$( curl -s -o /dev/null -w '%{http_code}' --max-time 60 "$URL" )
-                echo "controllo di $URL: HTTP $CODE"
-                case "$CODE" in
-                    5??|000) controlloKO="1" ;;
-                esac
+                gw-controllo-sito "$URL" || controlloKO="1"
             done
 
             if [ -n "$controlloKO" ]; then
@@ -376,6 +374,10 @@ else
 
         ## salvo la data di aggiornamento
         echo $(date '+%Y-%m-%d %H:%M:%S' ) > ./var/latest.upgrade.conf
+
+        ## lo scrive root dopo _lamp.permissions.secure.sh: proprietario e permessi come la cartella var/
+        chown --reference=./var ./var/latest.upgrade.conf 2>/dev/null
+        chmod 640 ./var/latest.upgrade.conf
 
         ## documentazione
         #
