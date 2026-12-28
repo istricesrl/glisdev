@@ -538,8 +538,7 @@
         ),
         'coupon' => array(
             CONTROL_FULL => array('roots'),
-            CONTROL_FILTERED => array('staff'),
-            METHOD_GET => array('users')
+            CONTROL_FILTERED => array('staff')
         ),
         'coupon_categorie_prodotti' => array(
                 CONTROL_FULL => array('roots'),
@@ -563,13 +562,11 @@
         ),
         'corrispondenza' => array(
             CONTROL_FULL => array( 'roots' ),
-            CONTROL_FILTERED => array( 'staff' ),
-            METHOD_GET => array( 'users' )
+            CONTROL_FILTERED => array( 'staff' )
         ),
         'atti' => array(
             CONTROL_FULL => array( 'roots' ),
-            CONTROL_FILTERED => array( 'staff' ),
-            METHOD_GET => array( 'users' )
+            CONTROL_FILTERED => array( 'staff' )
         ),
         'pesi' => array(
             CONTROL_FULL => array( 'roots' ),
@@ -1309,7 +1306,9 @@
      */
 
     // tabelle di lookup leggibili dagli anonimi
-    $cf['auth']['guests'] = array( 'comuni', 'provincie', 'regioni', 'stati' );
+    // dal 28/12/2026 lo standard non apre tabelle agli anonimi: un progetto che ne ha bisogno le apre nel suo custom
+    // $cf['auth']['guests'] = array( 'comuni', 'provincie', 'regioni', 'stati' );
+    $cf['auth']['guests'] = array();
  
     // debug
     // var_dump($cf['auth']['permissions']);
